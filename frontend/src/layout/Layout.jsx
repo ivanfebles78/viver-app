@@ -27,6 +27,7 @@ import {
   canSelectCliente,
   canManageUsuarios,
   canManagePackComplementos,
+  canSeeCalendario,
   canSeeNotifications,
   canOpenMapaVivero,
   canManageMapaImagen,
@@ -304,6 +305,7 @@ export default function Layout() {
             rol={rolMostrado}
             canManageUsuarios={canManageUsuarios(me)}
             canManagePack={canManagePackComplementos(me)}
+            canSeeCalendario={canSeeCalendario(me)}
             canOpenMapa={canOpenMapaVivero(me)}
             canManageAjustes={canManageAjustes(me)}
             onChangePassword={() => setPasswordModalOpen(true)}
@@ -311,6 +313,7 @@ export default function Layout() {
             onOpenUsuarios={() => navigate(ROUTES.ADMIN_USUARIOS)}
             onOpenRoles={() => navigate(ROUTES.ADMIN_ROLES)}
             onOpenPack={() => navigate(ROUTES.ADMIN_PACK)}
+            onOpenCalendario={() => navigate(ROUTES.CALENDARIO)}
             onOpenMapa={() => setMapOpen(true)}
             onOpenAjustes={() => setAjustesOpen(true)}
             onLogout={logout}

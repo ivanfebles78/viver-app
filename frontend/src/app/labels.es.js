@@ -34,6 +34,7 @@ export const accountLabels = {
   usuarios: "Gestión de usuarios",
   roles: "Roles y permisos",
   packComplementos: "Pack de complementos",
+  calendario: "Calendario",
   mapa: "Mapa del vivero",
   ajustes: "Ajustes del ayuntamiento",
   logout: "Cerrar sesión",

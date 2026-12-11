@@ -560,3 +560,43 @@ class PresupuestoAnual(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
     updated_by = Column(String(50), nullable=True)
+
+
+# =========================
+# CALENDARIO (agenda compartida por ayuntamiento)
+# =========================
+# Agenda del vivero: una rejilla mensual donde se fijan citas/entradas en días
+# laborables. Quién lo VE y quién puede CREAR citas lo gobierna la matriz RBAC
+# (funcionalidad `calendario.ver`: Lectura = ver, Sí = crear). Editar o borrar
+# una cita ya creada, y configurar los festivos, queda reservado al administrador
+# del ayuntamiento (funcionalidad `calendario.gestionar`) y al superadmin.
+#
+# La configuración por ayuntamiento solo guarda los FESTIVOS (los fines de semana
+# se bloquean siempre). Los permisos NO se guardan aquí: viven en la matriz.
+class CalendarioConfig(Base):
+    __tablename__ = "calendario_config"
+
+    id = Column(Integer, primary_key=True, index=True)
+    cliente_id = Column(Integer, ForeignKey("clientes.id"), nullable=True, index=True)
+    # CSV de fechas ISO ("YYYY-MM-DD") en las que no se pueden fijar entradas.
+    festivos = Column(Text, nullable=False, default="")
+
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    updated_by = Column(String(50), nullable=True)
+
+
+class CalendarioEvento(Base):
+    __tablename__ = "calendario_eventos"
+
+    id = Column(Integer, primary_key=True, index=True)
+    cliente_id = Column(Integer, ForeignKey("clientes.id"), nullable=True, index=True)
+
+    titulo = Column(String(200), nullable=False)
+    descripcion = Column(Text, nullable=True)
+    fecha = Column(Date, nullable=False, index=True)
+    hora_inicio = Column(String(5), nullable=True)   # "HH:MM"
+    hora_fin = Column(String(5), nullable=True)      # "HH:MM"
+
+    created_by = Column(String(150), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

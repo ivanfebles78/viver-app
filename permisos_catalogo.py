@@ -26,8 +26,9 @@ from __future__ import annotations
 
 NIVELES = ("none", "read", "full")
 
-# Orden de las columnas (roles de sistema) para leer la matriz compacta.
-ROLES_SISTEMA = [
+# Orden de las columnas de la MATRIZ compacta (roles base). Cada celda de
+# `_MATRIX` tiene exactamente estas 7 letras, en este orden.
+ROLES_BASE = [
     "admin",
     "manager",
     "tecnico",
@@ -36,6 +37,26 @@ ROLES_SISTEMA = [
     "proveedor",
     "observador",
 ]
+
+# Roles de sistema DERIVADOS: no tienen columna propia en la matriz; parten de un
+# rol base y le aplican unos ajustes. Así se añaden roles nuevos sin reescribir
+# todas las filas de `_MATRIX`.
+#   - manager_empresa_externa: como la empresa externa, pero con ESCRITURA en el
+#     calendario (puede crear citas). El borrado sigue reservado al admin.
+#   - manager_proveedor: como el proveedor; sin acceso al calendario.
+ROLES_DERIVADOS = {
+    "manager_empresa_externa": {
+        "base": "empresa_externa",
+        "permisos": {"calendario.ver": "full"},
+    },
+    "manager_proveedor": {
+        "base": "proveedor",
+        "permisos": {},
+    },
+}
+
+# Orden completo de roles de sistema (base + derivados). El superadmin NO está.
+ROLES_SISTEMA = ROLES_BASE + list(ROLES_DERIVADOS.keys())
 
 # Etiqueta visible de cada rol de sistema.
 ROLES_SISTEMA_NOMBRE = {
@@ -46,9 +67,12 @@ ROLES_SISTEMA_NOMBRE = {
     "empresa_externa": "Empresa externa",
     "proveedor": "Proveedor",
     "observador": "Observador",
+    "manager_empresa_externa": "Manager de empresa externa",
+    "manager_proveedor": "Manager de proveedor",
 }
 
-# Casillas de alcance (filtrado de datos) por rol de sistema. El resto en False.
+# Casillas de alcance (filtrado de datos) por rol base. El resto en False. Los
+# roles derivados heredan el alcance de su rol base (ver `scope_por_defecto`).
 SCOPE_SISTEMA = {
     "empresa_externa": {"solo_sus_pedidos": True, "ocultar_internos": True},
     "proveedor": {"solo_reposiciones_aprobadas": True},
@@ -120,6 +144,9 @@ _MATRIX = [
     ("informes.abastecimiento", "INFORMES", "Abastecimiento", True, "F F N F N N R"),
     ("informes.baja", "INFORMES", "Baja vivero", True, "F F N F N N R"),
     ("informes.estadisticas", "INFORMES", "Estadísticas (costes)", False, "F N N N N N N"),
+    # CALENDARIO
+    ("calendario.ver", "CALENDARIO", "Ver el calendario (Lectura) / crear citas (Sí)", True, "F F R R R N R"),
+    ("calendario.gestionar", "CALENDARIO", "Gestionar el calendario (editar/borrar citas y festivos)", False, "F N N N N N N"),
     # ADMINISTRACIÓN
     ("admin.usuarios", "ADMINISTRACION", "Gestión de usuarios y roles", False, "F N N N N N N"),
     ("admin.pack_complementos", "ADMINISTRACION", "Configurar el pack de complementos de árbol", False, "F F N N N N N"),
@@ -127,7 +154,7 @@ _MATRIX = [
     ("admin.backup", "ADMINISTRACION", "Copia de seguridad y restauración", False, "F N N N N N N"),
 ]
 
-GRUPOS_ORDEN = ["GENERAL", "PRODUCTOS", "MOVIMIENTOS", "PEDIDOS", "APROBACIONES", "INFORMES", "ADMINISTRACION"]
+GRUPOS_ORDEN = ["GENERAL", "PRODUCTOS", "MOVIMIENTOS", "PEDIDOS", "APROBACIONES", "INFORMES", "CALENDARIO", "ADMINISTRACION"]
 GRUPOS_ETIQUETA = {
     "GENERAL": "General",
     "PRODUCTOS": "Productos",
@@ -135,6 +162,7 @@ GRUPOS_ETIQUETA = {
     "PEDIDOS": "Pedidos",
     "APROBACIONES": "Aprobaciones",
     "INFORMES": "Informes",
+    "CALENDARIO": "Calendario",
     "ADMINISTRACION": "Administración",
 }
 
@@ -169,8 +197,18 @@ def nivel_permitido(clave: str, nivel: str) -> bool:
 
 
 def permisos_por_defecto(rol_clave: str) -> dict:
-    """Mapa {funcionalidad: nivel} por defecto para un rol de sistema."""
-    idx = ROLES_SISTEMA.index(rol_clave)
+    """Mapa {funcionalidad: nivel} por defecto para un rol de sistema.
+
+    Para un rol DERIVADO (p.ej. manager_empresa_externa) parte de los permisos de
+    su rol base y aplica los ajustes declarados en `ROLES_DERIVADOS`."""
+    if rol_clave in ROLES_DERIVADOS:
+        derivado = ROLES_DERIVADOS[rol_clave]
+        out = permisos_por_defecto(derivado["base"])
+        for clave, nivel in derivado.get("permisos", {}).items():
+            if clave in FUNCIONALIDADES_CLAVES and nivel_permitido(clave, nivel):
+                out[clave] = nivel
+        return out
+    idx = ROLES_BASE.index(rol_clave)
     out = {}
     for (clave, _g, _e, _lectura, celdas) in _MATRIX:
         out[clave] = _L[celdas.split()[idx]]
@@ -178,13 +216,15 @@ def permisos_por_defecto(rol_clave: str) -> dict:
 
 
 def scope_por_defecto(rol_clave: str) -> dict:
+    """Alcance por defecto. Un rol derivado hereda el alcance de su rol base."""
+    efectivo = ROLES_DERIVADOS[rol_clave]["base"] if rol_clave in ROLES_DERIVADOS else rol_clave
     base = {flag: False for flag in SCOPE_FLAGS}
-    base.update(SCOPE_SISTEMA.get(rol_clave, {}))
+    base.update(SCOPE_SISTEMA.get(efectivo, {}))
     return base
 
 
 def roles_por_defecto() -> list[dict]:
-    """Definición completa de los 7 roles de sistema para sembrar un ayuntamiento."""
+    """Definición completa de los roles de sistema para sembrar un ayuntamiento."""
     out = []
     for clave in ROLES_SISTEMA:
         out.append(

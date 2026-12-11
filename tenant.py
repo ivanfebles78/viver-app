@@ -54,6 +54,8 @@ from models import (
     ZonaPolygon,
     MovimientoLoteDetalle,
     PresupuestoAnual,
+    CalendarioConfig,
+    CalendarioEvento,
 )
 
 # Modelos que llevan cliente_id y deben aislarse por ayuntamiento.
@@ -78,6 +80,8 @@ TENANT_MODELS = [
     ZonaPolygon,
     MovimientoLoteDetalle,
     PresupuestoAnual,
+    CalendarioConfig,
+    CalendarioEvento,
 ]
 _TENANT_TUPLE = tuple(TENANT_MODELS)
 

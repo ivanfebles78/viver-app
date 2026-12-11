@@ -41,6 +41,8 @@ from models import (
     AccountToken,
     ZonaPolygon,
     PresupuestoAnual,
+    CalendarioConfig,
+    CalendarioEvento,
     Base,
 )
 from schemas import PedidoActionRequest, PedidoDecidirRequest, PedidoOut
@@ -247,6 +249,47 @@ def _completar_permisos_roles(db: Session) -> None:
         print(f"[seed] Completadas funcionalidades nuevas del catálogo en {cambiados} rol(es).")
 
 
+def _completar_roles_sistema(db: Session) -> None:
+    """Backfill: asegura que cada ayuntamiento tenga TODOS los roles de sistema.
+
+    `_sembrar_roles_cliente` solo siembra ayuntamientos SIN ningún rol, así que un
+    rol de sistema NUEVO (p.ej. manager_empresa_externa) no llegaría a los
+    ayuntamientos ya sembrados. Esta función crea, por cada ayuntamiento, los
+    roles de sistema que le falten, con sus permisos y alcance por defecto.
+
+    Idempotente: solo crea los roles ausentes."""
+    clientes = db.query(Cliente).execution_options(skip_tenant=True).all()
+    creados = 0
+    for c in clientes:
+        existentes = {
+            clave
+            for (clave,) in db.query(Rol.clave)
+            .filter(Rol.cliente_id == c.id)
+            .execution_options(skip_tenant=True)
+            .all()
+        }
+        for definicion in permisos_catalogo.roles_por_defecto():
+            if definicion["clave"] in existentes:
+                continue
+            scope = definicion["scope"]
+            db.add(
+                Rol(
+                    cliente_id=c.id,
+                    clave=definicion["clave"],
+                    nombre=definicion["nombre"],
+                    es_sistema=True,
+                    permisos=definicion["permisos"],
+                    solo_sus_pedidos=scope.get("solo_sus_pedidos", False),
+                    solo_reposiciones_aprobadas=scope.get("solo_reposiciones_aprobadas", False),
+                    ocultar_internos=scope.get("ocultar_internos", False),
+                )
+            )
+            creados += 1
+    if creados:
+        db.commit()
+        print(f"[seed] Creados {creados} rol(es) de sistema nuevos en ayuntamientos existentes.")
+
+
 def _seed_bootstrap() -> None:
     """Arranque de una BD nueva y vacía: crea el ayuntamiento de Santa Cruz
     (cliente id=1) y, si no existe ningún usuario, un super-admin global y un
@@ -308,6 +351,9 @@ def _seed_bootstrap() -> None:
         # Siembra los roles por defecto en los ayuntamientos que aún no tengan
         # ninguno (BD nueva y también backfill de ayuntamientos ya existentes).
         _sembrar_roles_todos(db)
+        # Crea los roles de sistema NUEVOS (p.ej. manager_empresa_externa) en los
+        # ayuntamientos que ya tenían roles y por tanto no se re-siembran.
+        _completar_roles_sistema(db)
         # Y completa las funcionalidades NUEVAS del catálogo en los roles ya
         # sembrados (p.ej. admin.pack_complementos para admin/manager).
         _completar_permisos_roles(db)
@@ -3651,6 +3697,262 @@ def eliminar_pack_linea(
 
 
 # =============================
+# CALENDARIO (agenda compartida por ayuntamiento)
+# =============================
+# Permisos gobernados por la matriz RBAC:
+#   - calendario.ver   Lectura = ver el calendario; Sí = ver + CREAR citas.
+#   - calendario.gestionar  = editar/borrar cualquier cita y configurar festivos
+#     (por defecto solo el administrador del ayuntamiento; el superadmin siempre).
+# Reglas de negocio (fieles a "Cambios Vivero"): no se fijan citas en fines de
+# semana ni festivos; horas válidas 07:00–19:00 en tramos de 15 min; el borrado y
+# la edición de una cita ya creada quedan reservados a quien tiene gestionar.
+
+_CAL_HORA_MIN = 7
+_CAL_HORA_MAX = 19  # 19:00 incluida
+
+
+def _cal_csv_a_fechas(csv: str) -> list[str]:
+    return [x.strip() for x in (csv or "").split(",") if x.strip()]
+
+
+def _cal_es_dia_no_laborable(fecha: date, festivos: set[str]) -> bool:
+    """True si es fin de semana (sáb/dom) o festivo configurado."""
+    if fecha.weekday() >= 5:
+        return True
+    return fecha.isoformat() in festivos
+
+
+def _cal_validar_hora(valor):
+    """Devuelve 'HH:MM' válida o None (acepta vacío → None). Franja laboral
+    07:00–19:00 en tramos de cuarto de hora (19:00 incluida)."""
+    v = (valor or "").strip()
+    if not v:
+        return None
+    try:
+        hh, mm = v.split(":")
+        hh_i, mm_i = int(hh), int(mm)
+        en_franja = (_CAL_HORA_MIN <= hh_i <= _CAL_HORA_MAX - 1 and mm_i in (0, 15, 30, 45)) or (
+            hh_i == _CAL_HORA_MAX and mm_i == 0
+        )
+        if en_franja:
+            return f"{hh_i:02d}:{mm_i:02d}"
+    except (ValueError, AttributeError):
+        pass
+    raise HTTPException(
+        status_code=400,
+        detail=f"Hora inválida: solo entre las 07:00 y las 19:00, en tramos de 15 minutos ({valor}).",
+    )
+
+
+def _cal_get_config(db: Session, cliente_id: int) -> CalendarioConfig:
+    """Config del calendario del ayuntamiento (la crea vacía si no existe)."""
+    cfg = (
+        db.query(CalendarioConfig)
+        .filter(CalendarioConfig.cliente_id == cliente_id)
+        .execution_options(skip_tenant=True)
+        .order_by(CalendarioConfig.id.asc())
+        .first()
+    )
+    if cfg is None:
+        cfg = CalendarioConfig(cliente_id=cliente_id, festivos="")
+        db.add(cfg)
+        db.commit()
+        db.refresh(cfg)
+    return cfg
+
+
+def _cal_evento_dict(ev: CalendarioEvento) -> dict:
+    return {
+        "id": ev.id,
+        "titulo": ev.titulo,
+        "descripcion": ev.descripcion,
+        "fecha": ev.fecha.isoformat() if ev.fecha else None,
+        "hora_inicio": ev.hora_inicio,
+        "hora_fin": ev.hora_fin,
+        "created_by": ev.created_by,
+    }
+
+
+class CalendarioConfigIn(BaseModel):
+    festivos: list[str] = []
+
+
+class CalendarioEventoIn(BaseModel):
+    titulo: str
+    descripcion: Optional[str] = None
+    fecha: str  # "YYYY-MM-DD"
+    hora_inicio: Optional[str] = None
+    hora_fin: Optional[str] = None
+
+
+@app.get("/calendario/config")
+def get_calendario_config(
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_permiso("calendario.ver", escribir=False)),
+):
+    """Festivos del ayuntamiento + qué puede hacer ESTE usuario (crear/gestionar)."""
+    cid = _cliente_activo_o_400(current_user, db)
+    cfg = _cal_get_config(db, cid)
+    permisos, _scope, es_super = permisos_efectivos(db, current_user)
+    return {
+        "festivos": _cal_csv_a_fechas(cfg.festivos),
+        "puede_ver": True,  # la dependencia ya lo garantiza
+        "puede_crear": tiene_permiso(permisos, es_super, "calendario.ver", escribir=True),
+        "puede_gestionar": tiene_permiso(permisos, es_super, "calendario.gestionar", escribir=True),
+    }
+
+
+@app.put("/calendario/config")
+def put_calendario_config(
+    payload: CalendarioConfigIn,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_permiso("calendario.gestionar")),
+):
+    """Configura los festivos del ayuntamiento (solo quien tiene gestionar)."""
+    cid = _cliente_activo_o_400(current_user, db)
+    cfg = _cal_get_config(db, cid)
+
+    vistos: list[str] = []
+    for x in (payload.festivos or []):
+        s = str(x).strip()
+        if not s:
+            continue
+        try:
+            iso = date.fromisoformat(s).isoformat()
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Festivo con fecha inválida: {x}")
+        if iso not in vistos:
+            vistos.append(iso)
+    cfg.festivos = ",".join(sorted(vistos))
+    cfg.updated_by = current_user.username
+    db.add(cfg)
+    db.commit()
+    db.refresh(cfg)
+    return {"festivos": _cal_csv_a_fechas(cfg.festivos)}
+
+
+@app.get("/calendario/eventos")
+def list_calendario_eventos(
+    desde: Optional[str] = None,
+    hasta: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_permiso("calendario.ver", escribir=False)),
+):
+    q = db.query(CalendarioEvento)
+    try:
+        if desde:
+            q = q.filter(CalendarioEvento.fecha >= date.fromisoformat(desde))
+        if hasta:
+            q = q.filter(CalendarioEvento.fecha <= date.fromisoformat(hasta))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Rango de fechas inválido.")
+    eventos = q.order_by(
+        CalendarioEvento.fecha.asc(), CalendarioEvento.hora_inicio.asc().nullsfirst()
+    ).all()
+    return [_cal_evento_dict(e) for e in eventos]
+
+
+@app.post("/calendario/eventos", status_code=201)
+def crear_calendario_evento(
+    payload: CalendarioEventoIn,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_permiso("calendario.ver")),
+):
+    """Crea una cita. Exige calendario.ver a nivel 'Sí' (escritura)."""
+    cid = _cliente_activo_o_400(current_user, db)
+    cfg = _cal_get_config(db, cid)
+    festivos = set(_cal_csv_a_fechas(cfg.festivos))
+    titulo = (payload.titulo or "").strip()
+    if not titulo:
+        raise HTTPException(status_code=400, detail="El título es obligatorio.")
+    try:
+        fecha = date.fromisoformat((payload.fecha or "").strip())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fecha inválida.")
+    if _cal_es_dia_no_laborable(fecha, festivos):
+        raise HTTPException(
+            status_code=400,
+            detail="No se pueden fijar citas en días no laborables (fines de semana o festivos).",
+        )
+    ev = CalendarioEvento(
+        cliente_id=cid,
+        titulo=titulo[:200],
+        descripcion=(payload.descripcion or "").strip() or None,
+        fecha=fecha,
+        hora_inicio=_cal_validar_hora(payload.hora_inicio),
+        hora_fin=_cal_validar_hora(payload.hora_fin),
+        created_by=current_user.username,
+    )
+    db.add(ev)
+    db.commit()
+    db.refresh(ev)
+    return _cal_evento_dict(ev)
+
+
+@app.put("/calendario/eventos/{evento_id}")
+def actualizar_calendario_evento(
+    evento_id: int,
+    payload: CalendarioEventoIn,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_permiso("calendario.gestionar")),
+):
+    """Edita una cita ya creada. Reservado a quien tiene gestionar (admin)."""
+    cid = _cliente_activo_o_400(current_user, db)
+    cfg = _cal_get_config(db, cid)
+    festivos = set(_cal_csv_a_fechas(cfg.festivos))
+    ev = (
+        db.query(CalendarioEvento)
+        .filter(CalendarioEvento.id == evento_id, CalendarioEvento.cliente_id == cid)
+        .execution_options(skip_tenant=True)
+        .first()
+    )
+    if not ev:
+        raise HTTPException(status_code=404, detail="Cita no encontrada.")
+    titulo = (payload.titulo or "").strip()
+    if not titulo:
+        raise HTTPException(status_code=400, detail="El título es obligatorio.")
+    try:
+        nueva_fecha = date.fromisoformat((payload.fecha or "").strip())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fecha inválida.")
+    if _cal_es_dia_no_laborable(nueva_fecha, festivos):
+        raise HTTPException(
+            status_code=400,
+            detail="No se pueden fijar citas en días no laborables (fines de semana o festivos).",
+        )
+    ev.fecha = nueva_fecha
+    ev.titulo = titulo[:200]
+    ev.descripcion = (payload.descripcion or "").strip() or None
+    ev.hora_inicio = _cal_validar_hora(payload.hora_inicio)
+    ev.hora_fin = _cal_validar_hora(payload.hora_fin)
+    db.add(ev)
+    db.commit()
+    db.refresh(ev)
+    return _cal_evento_dict(ev)
+
+
+@app.delete("/calendario/eventos/{evento_id}")
+def borrar_calendario_evento(
+    evento_id: int,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_permiso("calendario.gestionar")),
+):
+    """Borra una cita. Reservado a quien tiene gestionar (admin/superadmin)."""
+    cid = _cliente_activo_o_400(current_user, db)
+    ev = (
+        db.query(CalendarioEvento)
+        .filter(CalendarioEvento.id == evento_id, CalendarioEvento.cliente_id == cid)
+        .execution_options(skip_tenant=True)
+        .first()
+    )
+    if not ev:
+        raise HTTPException(status_code=404, detail="Cita no encontrada.")
+    db.delete(ev)
+    db.commit()
+    return {"ok": True, "deleted": evento_id}
+
+
+# =============================
 # PEDIDOS
 # =============================
 @app.get("/pedidos")
@@ -5999,7 +6301,7 @@ def marcar_zona_interna(
 # =============================
 # `admin_vivero`: administrador del vivero de un ayuntamiento (gestiona usuarios,
 # productos y el mapa de SU ayuntamiento). `admin` es el super-admin global.
-ALLOWED_ROLES = {"superadmin", "admin", "admin_vivero", "manager", "tecnico", "gestor_vivero", "empresa_externa", "proveedor", "observador"}
+ALLOWED_ROLES = {"superadmin", "admin", "admin_vivero", "manager", "tecnico", "gestor_vivero", "empresa_externa", "proveedor", "observador", "manager_empresa_externa", "manager_proveedor"}
 ALLOWED_STATUSES_FOR_UPDATE = {"activo", "inactivo", "bloqueado", "pendiente"}
 
 
@@ -6942,6 +7244,8 @@ _BACKUP_MODELS = [
     Movimiento,
     MovimientoLoteDetalle,
     PresupuestoAnual,
+    CalendarioConfig,
+    CalendarioEvento,
     AccountToken,
 ]
 

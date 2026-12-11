@@ -147,6 +147,7 @@ export const ROUTES = Object.freeze({
   ADMIN_USUARIOS: "/admin/usuarios",
   ADMIN_ROLES: "/admin/roles",
   ADMIN_PACK: "/admin/pack-complementos",
+  CALENDARIO: "/calendario",
   PLATAFORMA: "/plataforma",
 });
 
@@ -221,6 +222,7 @@ const ROUTES_BY_ROLE = Object.freeze({
     ROUTES.ADMIN_USUARIOS,
     ROUTES.ADMIN_ROLES,
     ROUTES.ADMIN_PACK,
+    ROUTES.CALENDARIO,
   ],
   [ROLES.TECNICO]: [
     ROUTES.DASHBOARD,
@@ -230,6 +232,7 @@ const ROUTES_BY_ROLE = Object.freeze({
     ROUTES.INFORMES,
     ROUTES.LOTES,
     ROUTES.VIVERO,
+    ROUTES.CALENDARIO,
   ],
   [ROLES.MANAGER]: [
     ROUTES.DASHBOARD,
@@ -240,6 +243,7 @@ const ROUTES_BY_ROLE = Object.freeze({
     ROUTES.LOTES,
     ROUTES.VIVERO,
     ROUTES.ADMIN_PACK,
+    ROUTES.CALENDARIO,
   ],
   [ROLES.GESTOR_VIVERO]: [
     ROUTES.DASHBOARD,
@@ -249,8 +253,9 @@ const ROUTES_BY_ROLE = Object.freeze({
     ROUTES.INFORMES,
     ROUTES.LOTES,
     ROUTES.VIVERO,
+    ROUTES.CALENDARIO,
   ],
-  [ROLES.EMPRESA_EXTERNA]: [ROUTES.PRODUCTOS, ROUTES.PEDIDOS, ROUTES.INFORMES],
+  [ROLES.EMPRESA_EXTERNA]: [ROUTES.PRODUCTOS, ROUTES.PEDIDOS, ROUTES.INFORMES, ROUTES.CALENDARIO],
   [ROLES.PROVEEDOR]: [ROUTES.PEDIDOS],
   // Observador: alcanza todos los módulos operativos (incl. lotes y vivero),
   // pero no la gestión de usuarios ni la plataforma. Solo lectura.
@@ -263,6 +268,7 @@ const ROUTES_BY_ROLE = Object.freeze({
     ROUTES.INFORMES,
     ROUTES.LOTES,
     ROUTES.VIVERO,
+    ROUTES.CALENDARIO,
   ],
 });
 
@@ -306,6 +312,7 @@ const ROUTE_FUNC = Object.freeze({
   [ROUTES.ADMIN_USUARIOS]: "admin.usuarios",
   [ROUTES.ADMIN_ROLES]: "admin.usuarios",
   [ROUTES.ADMIN_PACK]: "admin.pack_complementos",
+  [ROUTES.CALENDARIO]: "calendario.ver",
 });
 
 /** ¿La matriz de `me` concede ver esta ruta? (solo cuando hay matriz). */
@@ -425,6 +432,50 @@ export function canSelectCliente(me) {
 /** Acceso a la gestión de usuarios y roles (`/admin/usuarios`). */
 export function canManageUsuarios(me) {
   return _cap(me, "admin.usuarios", () => rolEfectivo(me) === ROLES.ADMIN);
+}
+
+/**
+ * Ver el calendario (`/calendario`). Lectura o más concede ver.
+ *
+ * Reproduce la matriz por defecto de "Cambios Vivero": admin, manager, técnico,
+ * gestor y observador ven; empresa externa ve (lectura); proveedor no. Los roles
+ * nuevos manager_empresa_externa (ve+crea) y manager_proveedor (no) llegan con la
+ * matriz del backend; el fallback estático solo cubre los 6 roles efectivos.
+ */
+export function canSeeCalendario(me) {
+  return _cap(
+    me,
+    "calendario.ver",
+    () => {
+      const role = rolEfectivo(me);
+      return (
+        role === ROLES.ADMIN ||
+        role === ROLES.MANAGER ||
+        role === ROLES.TECNICO ||
+        role === ROLES.GESTOR_VIVERO ||
+        role === ROLES.EMPRESA_EXTERNA ||
+        role === ROLES.OBSERVADOR
+      );
+    },
+    false
+  );
+}
+
+/** Crear citas en el calendario (calendario.ver a nivel 'Sí'/escritura). */
+export function canCrearCalendario(me) {
+  return _cap(
+    me,
+    "calendario.ver",
+    () => {
+      const role = rolEfectivo(me);
+      return role === ROLES.ADMIN || role === ROLES.MANAGER;
+    }
+  );
+}
+
+/** Editar/borrar citas y configurar festivos (solo administrador). */
+export function canGestionarCalendario(me) {
+  return _cap(me, "calendario.gestionar", () => rolEfectivo(me) === ROLES.ADMIN);
 }
 
 /** Configurar el pack de complementos de árbol (`/admin/pack-complementos`). */

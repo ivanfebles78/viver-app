@@ -1,4 +1,4 @@
-import { KeyRound, LifeBuoy, LogOut, Users, Map, Settings, ShieldCheck, Trees } from "lucide-react";
+import { KeyRound, LifeBuoy, LogOut, Users, Map, Settings, ShieldCheck, Trees, CalendarDays } from "lucide-react";
 
 import {
   Button,
@@ -36,6 +36,7 @@ export default function UserMenu({
   rol,
   canManageUsuarios,
   canManagePack,
+  canSeeCalendario,
   canOpenMapa,
   canManageAjustes,
   onChangePassword,
@@ -43,6 +44,7 @@ export default function UserMenu({
   onOpenUsuarios,
   onOpenRoles,
   onOpenPack,
+  onOpenCalendario,
   onOpenMapa,
   onOpenAjustes,
   onLogout,
@@ -99,6 +101,13 @@ export default function UserMenu({
           <DropdownMenuItem onSelect={onOpenPack}>
             <Trees className="size-4" />
             {L.packComplementos}
+          </DropdownMenuItem>
+        )}
+
+        {canSeeCalendario && onOpenCalendario && (
+          <DropdownMenuItem onSelect={onOpenCalendario}>
+            <CalendarDays className="size-4" />
+            {L.calendario}
           </DropdownMenuItem>
         )}
 

@@ -14,6 +14,7 @@ import ViveroPage from "./pages/ViveroPage";
 import AdminUsuarios from "./pages/AdminUsuarios";// force rebuild
 import RolesPermisos from "./pages/RolesPermisos";
 import PackComplementos from "./pages/PackComplementos";
+import Calendario from "./pages/Calendario";
 import Plataforma from "./pages/Plataforma";
 import CuentaToken from "./pages/CuentaToken";
 
@@ -44,6 +45,7 @@ export default function App() {
 			<Route path="/admin/usuarios" element={<AdminUsuarios />} />
 			<Route path="/admin/roles" element={<RolesPermisos />} />
 			<Route path="/admin/pack-complementos" element={<PackComplementos />} />
+			<Route path="/calendario" element={<Calendario />} />
 			<Route path="/plataforma" element={<Plataforma />} />
           </Route>
         </Route>
